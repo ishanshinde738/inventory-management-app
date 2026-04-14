@@ -1,0 +1,261 @@
+package com.example.inventoryapp.ui.features.eim
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.inventoryapp.data.local.AppDatabase
+import com.example.inventoryapp.data.model.EIMStationaryItem
+import com.example.inventoryapp.data.local.UtilityUsageEntry
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+class EIMUtilityUsageViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val eimItemDao = AppDatabase.getDatabase(application).eimStationaryItemDao()
+    private val utilityUsageDao = AppDatabase.getDatabase(application).utilityUsageDao()
+
+    // All EIM items for dropdown
+    private val _eimItems = MutableStateFlow<List<EIMStationaryItem>>(emptyList())
+    val eimItems: StateFlow<List<EIMStationaryItem>> = _eimItems.asStateFlow()
+
+    // Selected item state
+    private val _selectedItem = MutableStateFlow<EIMStationaryItem?>(null)
+    val selectedItem: StateFlow<EIMStationaryItem?> = _selectedItem.asStateFlow()
+
+    // Dropdown state
+    private val _isDropdownExpanded = MutableStateFlow(false)
+    val isDropdownExpanded: StateFlow<Boolean> = _isDropdownExpanded.asStateFlow()
+
+    private val _selectedItemNameForDropdown = MutableStateFlow("Select Item")
+    val selectedItemNameForDropdown: StateFlow<String> = _selectedItemNameForDropdown.asStateFlow()
+
+    // Usage quantity input
+    private val _usageQuantity = MutableStateFlow("")
+    val usageQuantity: StateFlow<String> = _usageQuantity.asStateFlow()
+
+    // Returnable status
+    private val _isReturnable = MutableStateFlow(false)
+    val isReturnable: StateFlow<Boolean> = _isReturnable.asStateFlow()
+
+    // Last updated entry result
+    private val _lastUpdatedEntry = MutableStateFlow<UtilityUsageEntry?>(null)
+    val lastUpdatedEntry: StateFlow<UtilityUsageEntry?> = _lastUpdatedEntry.asStateFlow()
+
+    // Message for Snackbar
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+
+    // Loading state
+    private val _isLoading = MutableStateFlow(false)
+    val isLoading: StateFlow<Boolean> = _isLoading.asStateFlow()
+
+    init {
+        loadEIMItems()
+        loadLastEntry()
+    }
+
+    // Load all EIM items
+    private fun loadEIMItems() {
+        viewModelScope.launch {
+            eimItemDao.getAllItems().collect { items ->
+                _eimItems.value = items
+            }
+        }
+    }
+
+    // Load last updated entry for result display
+    private fun loadLastEntry() {
+        viewModelScope.launch {
+            val lastEntry = utilityUsageDao.getLastEntryByDepartment("EIM")
+            _lastUpdatedEntry.value = lastEntry
+        }
+    }
+
+    // Toggle dropdown
+    fun toggleDropdown(expanded: Boolean? = null) {
+        _isDropdownExpanded.value = expanded ?: !_isDropdownExpanded.value
+    }
+
+    // Load selected item for usage
+    fun loadItemForUsage(item: EIMStationaryItem) {
+        _selectedItem.value = item
+        _selectedItemNameForDropdown.value = item.name
+        _isDropdownExpanded.value = false
+        _usageQuantity.value = ""
+        _isReturnable.value = false
+    }
+
+    // Update usage quantity input
+    fun updateUsageQuantity(quantity: String) {
+        // Only allow positive integers
+        if (quantity.isEmpty() || quantity.all { it.isDigit() }) {
+            _usageQuantity.value = quantity
+        }
+    }
+
+    // Toggle returnable status
+    fun toggleReturnableStatus(returnable: Boolean) {
+        _isReturnable.value = returnable
+    }
+
+    // Process utility usage
+    fun processUtilityUsage() {
+        val item = _selectedItem.value
+        val quantityStr = _usageQuantity.value
+
+        // Validation
+        if (item == null) {
+            _message.value = "Please select an item"
+            return
+        }
+
+        if (quantityStr.isBlank()) {
+            _message.value = "Please enter usage quantity"
+            return
+        }
+
+        val usedQty = quantityStr.toIntOrNull()
+        if (usedQty == null || usedQty <= 0) {
+            _message.value = "Please enter a valid positive quantity"
+            return
+        }
+
+        if (usedQty > item.quantity) {
+            _message.value = "Insufficient stock! Available: ${item.quantity}"
+            return
+        }
+
+        viewModelScope.launch {
+            try {
+                _isLoading.value = true
+
+                // Calculate values
+                val mrp = item.mrp ?: 0.0
+                val previousQuantity = item.quantity
+                val previousCumulativeValue = previousQuantity * mrp
+
+                val updatedQuantity: Int
+                val updatedCumulativeValue: Double
+
+                if (_isReturnable.value) {
+                    // Returnable: Don't subtract from main inventory yet
+                    // Just store the entry for tracking
+                    updatedQuantity = previousQuantity // No change to main inventory
+                    updatedCumulativeValue = previousCumulativeValue // No change
+
+                    _message.value = "✅ ${usedQty} units of ${item.name} marked as returnable"
+                } else {
+                    // Non-returnable: Subtract immediately from main inventory
+                    updatedQuantity = previousQuantity - usedQty
+                    updatedCumulativeValue = updatedQuantity * mrp
+
+                    // Update the EIM item
+                    val updatedItem = item.copy(quantity = updatedQuantity)
+                    eimItemDao.update(updatedItem)
+
+                    _message.value = "✅ ${usedQty} units of ${item.name} used (Non-returnable)"
+                }
+
+                // Create utility usage entry
+                val usageEntry = UtilityUsageEntry(
+                    itemId = item.id,
+                    itemName = item.name,
+                    departmentType = "EIM",
+                    previousQuantity = previousQuantity,
+                    previousCumulativeValue = previousCumulativeValue,
+                    usedQuantity = usedQty,
+                    mrp = mrp,
+                    updatedQuantity = updatedQuantity,
+                    updatedCumulativeValue = updatedCumulativeValue,
+                    isReturnable = _isReturnable.value,
+                    isReturned = false,
+                    timestamp = System.currentTimeMillis()
+                )
+
+                // Insert usage entry
+                utilityUsageDao.insert(usageEntry)
+
+                // Reload last entry for result display
+                loadLastEntry()
+
+                // Clear form
+                clearForm()
+
+            } catch (e: Exception) {
+                _message.value = "Error: ${e.localizedMessage}"
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    // Return a returnable item
+    fun returnItem(entryId: Long) {
+        viewModelScope.launch {
+            try {
+                _isLoading.value = true
+
+                val entry = utilityUsageDao.getEntryById(entryId)
+                if (entry == null) {
+                    _message.value = "Entry not found"
+                    return@launch
+                }
+
+                if (!entry.isReturnable) {
+                    _message.value = "This item is non-returnable"
+                    return@launch
+                }
+
+                if (entry.isReturned) {
+                    _message.value = "Item already returned"
+                    return@launch
+                }
+
+                // Get the current EIM item
+                val currentItem = eimItemDao.getItemById(entry.itemId)
+                if (currentItem == null) {
+                    _message.value = "Item not found in inventory"
+                    return@launch
+                }
+
+                // Add the quantity back to inventory
+                val newQuantity = currentItem.quantity + entry.usedQuantity
+                val updatedItem = currentItem.copy(quantity = newQuantity)
+                eimItemDao.update(updatedItem)
+
+                // Mark entry as returned
+                utilityUsageDao.markAsReturned(entryId)
+
+                _message.value = "✅ ${entry.usedQuantity} units of ${entry.itemName} returned successfully"
+
+                // Reload last entry
+                loadLastEntry()
+
+            } catch (e: Exception) {
+                _message.value = "Error returning item: ${e.localizedMessage}"
+            } finally {
+                _isLoading.value = false
+            }
+        }
+    }
+
+    // Clear form
+    fun clearForm() {
+        _selectedItem.value = null
+        _selectedItemNameForDropdown.value = "Select Item"
+        _usageQuantity.value = ""
+        _isReturnable.value = false
+    }
+
+    // Clear message
+    fun clearMessage() {
+        _message.value = null
+    }
+
+    // Clear last updated entry
+    fun clearLastUpdatedEntry() {
+        _lastUpdatedEntry.value = null
+    }
+}

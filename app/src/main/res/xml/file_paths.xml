@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Cache directory for temporary files -->
+    <cache-path name="cache" path="." />
+
+    <!-- External files directory for persistent files -->
+    <external-path name="external_files" path="." />
+
+    <!-- External files Documents directory for PDF reports -->
+    <external-files-path name="documents" path="Documents/" />
+
+    <!-- External cache for temporary PDF files -->
+    <external-cache-path name="external_cache" path="." />
+</paths>

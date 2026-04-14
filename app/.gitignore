@@ -1,0 +1,45 @@
+# Built application files
+*.apk
+*.aar
+*.ap_
+*.aab
+
+# Files for the ART/Dalvik VM
+*.dex
+
+# Java class files
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+release/
+build/
+/build
+
+# Gradle files
+.gradle/
+/local.properties
+gradle-wrapper.jar
+
+# IntelliJ/Android Studio
+*.iml
+.idea/
+*.iws
+*.ipr
+.DS_Store
+
+# External native build
+.externalNativeBuild/
+.cxx/
+
+# Firebase - SENSITIVE, never upload
+google-services.json
+
+# Keystore files - SENSITIVE
+*.jks
+*.keystore
+
+# Local environment
+local.properties
